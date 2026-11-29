@@ -542,3 +542,4 @@ mark{background:rgba(229,56,59,.28);color:inherit;border-radius:3px}
 .pinst{display:grid;place-items:center;width:30px;height:30px;color:var(--mu);flex:0 0 auto;margin-top:-4px}
 .stk:not(.big) .pinb{opacity:.45}
 .stk:not(.big) .pinb[aria-pressed="true"],.stk:hover .pinb{opacity:1}
+.ov{bottom:var(--kb,0px);transition:bottom .18s var(--ease-out)}

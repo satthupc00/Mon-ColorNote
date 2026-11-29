@@ -599,6 +599,12 @@ const promptDlg = (title, value, ph, fn) => { S.dlg = { type: 'prompt', title, v
 
 // ---------------- Tab 1 actions ----------------
 // ghim / bỏ ghim: chuyển thẻ lên đầu mục mới, các thẻ khác trượt nhường chỗ
+// menu của 1 sticker (nút "…" hoặc giữ thẻ rồi thả ra): Ghim / Bỏ ghim, Xóa
+function stkMenu(anchor, id) {
+  const s = DB.get('stickers', id); if (!s) return;
+  popover(anchor, `${S.dlg ? '' : `<button class="mi" data-pin="1">${s.pinned ? I.pinF : I.pin}${s.pinned ? 'Bỏ ghim' : 'Ghim lên đầu'}</button>`}<button class="mi danger" data-del="1">${I.trash}Xóa sticker</button>`,
+    o => { if (o.pin) return pinSticker(id); if (o.del) confirmDlg('Xóa sticker?', `"${s.title || 'Sticker'}" và tất cả mục bên trong sẽ bị xóa trên mọi máy.`, 'Xóa', () => { DB.remove('stickers', id); render(true); toast('Đã xóa sticker'); }); });
+}
 function pinSticker(id) {
   const s = DB.get('stickers', id); if (!s) return;
   const pinned = !s.pinned, order = Math.max(0, ...stickers().filter(x => !!x.pinned === pinned).map(x => x.order ?? 0)) + 1;
@@ -750,10 +756,7 @@ app.addEventListener('click', async e => {
     case 'it-del': { const r = el.closest('.it'); stkUpdate(r.dataset.s, s => { s.items = s.items.filter(x => x.id !== r.dataset.i); }); break; }
     case 'clr': { const sid = d.s; stkUpdate(sid, s => { s.items = s.items.filter(x => !x.done); }, true); flip('.stk,.stkm', stkKey, () => render(true)); toast('Đã xóa các mục đã xong'); return; }
     case 'stk-menu': {
-      const s = DB.get('stickers', d.s);
-      popover(el, `${S.dlg ? '' : `<button class="mi" data-pin="1">${s.pinned ? I.pinF : I.pin}${s.pinned ? 'Bỏ ghim' : 'Ghim lên đầu'}</button>`}<button class="mi danger" data-del="1">${I.trash}Xóa sticker</button>`,
-        o => { if (o.pin) return pinSticker(d.s); if (o.del) confirmDlg('Xóa sticker?', `"${s.title || 'Sticker'}" và tất cả mục bên trong sẽ bị xóa trên mọi máy.`, 'Xóa', () => { DB.remove('stickers', d.s); render(true); }); });
-      return;
+      stkMenu(el, d.s); return;
     }
     // tab 2
     case 'sort': S.t2sort = d.v; setPref('t2sort', d.v); break;
@@ -1128,7 +1131,7 @@ const HOLD_MS = 320;
 let hold = null, drag = null, eatClick = false;
 const SORTS = [
   { item: '.stk', box: '.wall', key: el => el.dataset.s, ok: () => S.tab === 1, save: ids => saveStickerOrder(ids) },
-  { item: '.stkm', box: '.wall', key: el => el.dataset.s, ok: () => S.tab === 1 && !S.dlg, save: ids => saveStickerOrder(ids), free: true },
+  { item: '.stkm', box: '.wall', key: el => el.dataset.s, ok: () => S.tab === 1 && !S.dlg, save: ids => saveStickerOrder(ids), free: true, menu: el => stkMenu(el, el.dataset.s) },
   { item: '.acc[data-id]', box: '.acc-wrap', key: el => el.dataset.id, ok: () => S.tab === 3 && !!MK && !S.editAcc && !S.q, save: ids => saveAccOrder(ids) },
   { item: '.li[data-act="note-pick"]', box: '.tree', key: el => el.dataset.id, ok: () => S.tab === 2 && !S.g2ren, save: () => saveNoteTree(), list: true, vertical: true },
   { item: '.ngrp', handle: '.gh', box: '.tree', key: el => el.dataset.g, ok: () => S.tab === 2 && !S.g2ren, save: ids => saveNGroupOrder(ids), list: true, vertical: true },
@@ -1152,7 +1155,7 @@ function startDrag() {
   document.activeElement && document.activeElement.blur();
   getSelection()?.removeAllRanges();
   const r = el.getBoundingClientRect();
-  drag = { cfg, el, box: el.closest(cfg.box), offX: x - r.left, offY: y - r.top, px: x, py: y, last: null, scroller: el.closest('.scroll,.list') };
+  drag = { cfg, el, box: el.closest(cfg.box), offX: x - r.left, offY: y - r.top, px: x, py: y, sx: x, sy: y, moved: false, last: null, scroller: el.closest('.scroll,.list') };
   el.classList.add('lift'); app.classList.add('dragging-stk');
   try { navigator.vibrate?.(12); } catch {}
 }
@@ -1169,6 +1172,7 @@ window.addEventListener('pointermove', e => {
   if (!drag) return;
   e.preventDefault();
   drag.px = e.clientX; drag.py = e.clientY;
+  if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 12) drag.moved = true;
   const sc = drag.scroller, sr = sc && sc.getBoundingClientRect();
   if (sr) { if (e.clientY < sr.top + 50) sc.scrollTop -= 12; else if (e.clientY > sr.bottom - 50) sc.scrollTop += 12; }
   // màn 1 cột: dò theo trục dọc ở giữa cột để kéo lệch ngang vẫn nhận đúng chỗ
@@ -1208,9 +1212,11 @@ app.addEventListener('contextmenu', e => { if (drag || hold) e.preventDefault();
 function endDrag() {
   cancelHold();
   if (!drag) return;
-  const { cfg, el, box, grp } = drag; drag = null; eatClick = true; setTimeout(() => { eatClick = false; }, 60);
+  const { cfg, el, box, grp, moved, last } = drag; drag = null; eatClick = true; setTimeout(() => { eatClick = false; }, 60);
   app.classList.remove('dragging-stk');
   if (grp) { grp.classList.remove('drop-target'); el.classList.remove('lift'); el.style.translate = ''; return grp.dataset.g ? moveNote(el.dataset.id, grp.dataset.g) : moveAcc(el.dataset.id, grp.dataset.id); }
+  // giữ rồi thả ra tại chỗ (không kéo): hiện menu của mục đó (vd thẻ sticker → Ghim / Xóa)
+  if (cfg.menu && !moved && !last) { el.classList.remove('lift'); el.style.translate = ''; return cfg.menu(el); }
   const ids = [...box.querySelectorAll(cfg.item)].map(cfg.key);
   // mục đang kéo bay về chỗ mới
   const k = cfg.key(el);
@@ -1324,26 +1330,27 @@ P.onBack(async () => {
 // ---------- Android: bàn phím không che chữ ----------
 // thu nhỏ vùng app bằng đúng chiều cao bàn phím rồi cuộn chỗ đang gõ vào tầm nhìn
 let h0 = innerHeight;
+// thu nhỏ vùng app (và hộp đang mở, vd thẻ sticker mở to) đúng bằng bàn phím, rồi cuộn chỗ đang gõ lên trên bàn phím
+let kbH = 0;
 P.onKeyboard(kb => {
-  if (!kb) { app.style.paddingBottom = ''; h0 = innerHeight; return; }
+  if (!kb) { kbH = 0; app.style.paddingBottom = ''; app.style.removeProperty('--kb'); h0 = innerHeight; return; }
   const resized = h0 - innerHeight > kb * .5; // webview đã tự co lại thì thôi
-  app.style.paddingBottom = resized ? '' : kb + 'px';
-  requestAnimationFrame(() => {
-    const sel = getSelection(), r = sel.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : null;
-    const el = document.activeElement, box = el && el.closest('.editor,.scroll,.list,.acc-edit') || el;
-    if (!box) return;
-    const bottom = app.getBoundingClientRect().bottom - (resized ? 0 : kb) - 24;
-    const y = r && r.bottom ? r.bottom : el.getBoundingClientRect().bottom;
-    if (y > bottom) { const sc = el.closest('.editor,.scroll,.list') || el; sc.scrollTop += y - bottom + 40; }
-  });
+  kbH = resized ? 0 : kb;
+  app.style.paddingBottom = kbH ? kbH + 'px' : '';
+  app.style.setProperty('--kb', kbH + 'px');
+  requestAnimationFrame(keepCaret);
 });
-// gõ xuống dòng mới trong ghi chú dài: giữ con trỏ luôn trong tầm nhìn
-app.addEventListener('input', e => {
-  if (!P.isAndroid || !e.target.classList?.contains('editor')) return;
-  const sel = getSelection(); if (!sel.rangeCount) return;
-  const r = sel.getRangeAt(0).getBoundingClientRect(), ed = e.target, er = ed.getBoundingClientRect();
-  if (r.bottom && r.bottom > er.bottom - 24) ed.scrollTop += r.bottom - er.bottom + 48;
-});
+function keepCaret() {
+  const el = document.activeElement; if (!el || !app.contains(el)) return;
+  const sel = getSelection();
+  const r = el.isContentEditable && sel.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : null;
+  const y = r && r.bottom ? r.bottom : el.getBoundingClientRect().bottom;
+  const sc = el.closest('.editor,.dlg,.scroll,.list') || el;
+  const bottom = Math.min(sc.getBoundingClientRect().bottom, innerHeight - kbH) - 24;
+  if (y > bottom) sc.scrollTop += y - bottom + 40;
+}
+// gõ dài xuống dòng mới (ghi chú, mục sticker, thẻ…): giữ con trỏ luôn trong tầm nhìn
+app.addEventListener('input', () => { if (P.isAndroid) requestAnimationFrame(keepCaret); });
 DB.onAuth(u => { if (u) IMG.uploadPending(); render(true); tryAutoBio(); });
 // bấm đúp vào hình trong ghi chú để xem lớn
 app.addEventListener('dblclick', e => { const gn = e.target.closest('.gname'); if (gn && !S.g2ren) { S.g2ren = gn.dataset.g; render(true); startRename(); } });
