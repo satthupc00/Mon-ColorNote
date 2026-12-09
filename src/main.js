@@ -12,6 +12,7 @@ import * as P from './platform.js';
 import { I } from './icons.js';
 import { sampleStickers, sampleNotes, sampleVault } from './sample.js';
 import * as IMG from './images.js';
+import { calcOf, linesOf, fmtNum, fmtSigned, looksMarkdown, mdToHtml } from './notekit.js';
 
 const app = document.getElementById('app');
 // tắt kiểm tra chính tả (gạch đỏ) ở mọi ô gõ chữ
@@ -33,7 +34,7 @@ const fmtDate = t => {
 const S = {
   tab: pref('tab', 1), theme: pref('theme', 'dark'),
   t2sel: null, t2sort: pref('t2sort', 'manual'), t2open: false, t2new: false,
-  doneOpen: pref('doneOpen', {}), doneFold: pref('doneFold', {}), gclosed: pref('gclosed', {}), g2ren: null,
+  doneOpen: pref('doneOpen', {}), doneFold: pref('doneFold', {}), gclosed: pref('gclosed', {}), nclosed: pref('nclosed', {}), g2ren: null,
   t3: 'lock', pin: '', pin1: '', pinErr: '', recovery: '', t3g: null, q: '', closed: pref('closed', {}), show: {}, editAcc: null, t3new: false,
   dlg: null, upd: { ev: 'idle' }, version: '', compact: false, wide: false, bio: false, bioOn: pref('bio', true),
   login: { email: '', msg: '', err: false, busy: false }
@@ -46,8 +47,21 @@ const stickers = () => DB.all('stickers').sort((a, b) => (b.order ?? 0) - (a.ord
 const G_DEFAULT = 'grp-default', G_UNSORTED = 'grp-unsorted'; // id cố định để 2 máy không tạo trùng nhóm
 const ngroups = () => DB.all('ngroups').sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 const sortNotes = n => S.t2sort === 'date' ? n.sort((a, b) => (b.editedAt || 0) - (a.editedAt || 0)) : n.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-const notesOf = gid => sortNotes(DB.all('notes').filter(n => n.groupId === gid));
-const notes = () => ngroups().flatMap(g => notesOf(g.id));
+// ghi chú con (1 tầng): note.parentId = id ghi chú cha. Cha phải là ghi chú thường (không phải con của ai).
+const parentOf = n => { const p = n && n.parentId && DB.get('notes', n.parentId); return p && !p.parentId && p.id !== n.id ? p : null; };
+const kidsOf = pid => sortNotes(DB.all('notes').filter(n => n.parentId === pid && parentOf(n)));
+const groupOfNote = n => (parentOf(n) || n).groupId;
+const notesOf = gid => sortNotes(DB.all('notes').filter(n => groupOfNote(n) === gid));
+const topsOf = gid => sortNotes(DB.all('notes').filter(n => n.groupId === gid && !parentOf(n)));
+const notes = () => ngroups().flatMap(g => topsOf(g.id).flatMap(n => [n, ...kidsOf(n.id)]));
+// số liệu "Tính số" + dòng đầu (xem trước) của ghi chú, nhớ theo lần sửa để không tính lại mỗi lần vẽ
+const noteCache = new Map();
+function noteInfo(n) {
+  const c = noteCache.get(n.id); if (c && c.u === n.updatedAt) return c;
+  const d = document.createElement('div'); d.innerHTML = clean(n.body);
+  const first = ((linesOf(d)[0] || {}).text || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const v = { u: n.updatedAt, calc: calcOf(d), first }; noteCache.set(n.id, v); return v;
+}
 // ghi chú cũ chưa có nhóm → vào nhóm "Phần mềm"; nhóm đã bị xóa → "Chưa phân loại"
 function ensureGroups() {
   const ids = new Set(DB.all('ngroups').map(g => g.id));
@@ -86,7 +100,7 @@ function deleteVault(id) { DB.remove('vault', id); vaultCache = vaultCache.filte
 // ---------- ghi chú định dạng (Tab Xanh dương) ----------
 // Giữ: đậm, nghiêng, gạch dưới, gạch ngang, màu chữ, cỡ chữ, tiêu đề, danh sách, bảng, hình.
 // Màu lưu ở data-c (màu gốc), lúc hiển thị tự chỉnh sáng/tối cho hợp theme để luôn đọc được.
-const OK_TAGS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE', 'DEL', 'BR', 'DIV', 'P', 'UL', 'OL', 'LI', 'H1', 'H2', 'H3', 'H4', 'KBD', 'SPAN', 'IMG', 'TABLE', 'TBODY', 'THEAD', 'TR', 'TD', 'TH', 'HR', 'SUB', 'SUP']);
+const OK_TAGS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE', 'DEL', 'BR', 'DIV', 'P', 'UL', 'OL', 'LI', 'H1', 'H2', 'H3', 'H4', 'KBD', 'SPAN', 'IMG', 'TABLE', 'TBODY', 'THEAD', 'TR', 'TD', 'TH', 'HR', 'SUB', 'SUP', 'CODE', 'BLOCKQUOTE']);
 const DROP_TAGS = new Set(['STYLE', 'SCRIPT', 'META', 'TITLE', 'HEAD', 'LINK', 'XML', 'NOSCRIPT', 'IFRAME', 'OBJECT', 'SVG', 'BUTTON', 'INPUT']);
 const ctx2d = document.createElement('canvas').getContext('2d');
 function normColor(c) {
@@ -108,10 +122,20 @@ function fontPx(v) {
 function clean(html, paste) {
   const doc = new DOMParser().parseFromString(`<div>${html || ''}</div>`, 'text/html');
   const root = doc.body.firstChild;
+  // khối code (pre) → mỗi dòng 1 chữ nền xám, giữ xuống dòng
+  root.querySelectorAll('pre').forEach(pre => {
+    const frag = doc.createDocumentFragment();
+    for (const ln of pre.textContent.replace(/\n$/, '').split('\n')) { const d = doc.createElement('div'); if (ln.trim()) { const c = doc.createElement('code'); c.textContent = ln; d.append(c); } else d.append(doc.createElement('br')); frag.append(d); }
+    pre.replaceWith(frag);
+  });
+  // ô tick (checkbox của trang web / GitHub) → dòng có ô tick của app
+  root.querySelectorAll('input[type=checkbox]').forEach(cb => {
+    const blk = cb.closest('li,p,div'); if (blk && root.contains(blk) && blk !== root && !blk.hasAttribute('data-todo')) blk.setAttribute('data-todo', cb.checked || cb.hasAttribute('checked') ? 1 : 0);
+  });
   const walk = el => {
     for (const c of [...el.childNodes]) {
       if (c.nodeType === 8) { c.remove(); continue; }
-      if (c.nodeType === 3) { if (paste) c.textContent = c.textContent.replace(/[\r\n]+/g, ' '); continue; }
+      if (c.nodeType === 3) { if (c.textContent.includes('\u200B')) c.textContent = c.textContent.replace(/\u200B/g, ''); if (paste) c.textContent = c.textContent.replace(/[\r\n]+/g, ' '); continue; }
       if (c.nodeType !== 1) { c.remove(); continue; }
       const tag = c.tagName;
       if (DROP_TAGS.has(tag)) { c.remove(); continue; }
@@ -143,7 +167,9 @@ function clean(html, paste) {
         c.replaceWith(...(sp.attributes.length || node !== sp ? [node] : [...sp.childNodes]));
         continue;
       }
+      const todo = /^(DIV|P|LI)$/.test(tag) ? c.getAttribute('data-todo') : null;
       [...c.attributes].forEach(a => c.removeAttribute(a.name));
+      if (todo != null) c.setAttribute('data-todo', todo === '1' ? 1 : 0);
       if (col) c.setAttribute('data-c', col);
       if (fs) c.setAttribute('data-fs', fs);
       // in đậm / nghiêng / gạch dưới viết bằng style → bọc thẻ thật
@@ -155,6 +181,13 @@ function clean(html, paste) {
     }
   };
   walk(root);
+  // danh sách toàn ô tick → các dòng ô tick rời (không thụt lề, không dấu chấm)
+  root.querySelectorAll('ul,ol').forEach(l => {
+    const lis = [...l.children];
+    if (!lis.length || lis.some(li => li.tagName !== 'LI' || !li.hasAttribute('data-todo'))) return;
+    l.replaceWith(...lis.map(li => {
+      if (li.firstChild?.nodeType === 3) li.firstChild.textContent = li.firstChild.textContent.replace(/^\s+/, ''); const d = doc.createElement('div'); d.setAttribute('data-todo', li.getAttribute('data-todo')); d.append(...li.childNodes); return d; }));
+  });
   return root.innerHTML;
 }
 // tô màu/cỡ chữ theo theme lúc hiển thị (không lưu vào dữ liệu)
@@ -178,12 +211,14 @@ function hydrateImgs() {
 const saveNoteBody = (id, ed) => { const n = DB.get('notes', id); if (n) DB.put('notes', { ...n, body: clean(ed.innerHTML), editedAt: Date.now() }); };
 // dán từ Word / Google Docs / web: giữ định dạng, lấy cả hình
 async function pasteRich(e, ed) {
-  const cd = e.clipboardData, html = cd.getData('text/html');
+  const cd = e.clipboardData, html = cd.getData('text/html'), text = cd.getData('text/plain');
   const files = [...cd.files].filter(f => f.type.startsWith('image/'));
-  if (!html && !files.length) return; // để trình duyệt tự dán chữ thường
+  // chữ Markdown (copy từ Claude, GitHub, VS Code…) → đổi sang tiêu đề, ô tick, bảng…
+  const md = !files.length && looksMarkdown(text) && (!html || !/<(h[1-6]|ul|ol|table|li|blockquote)\b/i.test(html));
+  if (!html && !files.length && !md) return; // để trình duyệt tự dán chữ thường
   e.preventDefault();
   const noteId = S.t2sel;
-  let body = html ? clean(html.replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, ''), true) : '';
+  let body = md ? clean(mdToHtml(text), true) : html ? clean(html.replace(/^[\s\S]*<!--StartFragment-->|<!--EndFragment-->[\s\S]*$/g, ''), true) : '';
   if (!body.includes('<img') && files.length) body += files.map(() => '<img data-src="file-slot">').join('');
   // chèn đúng vị trí con trỏ, giữ nguyên thuộc tính (insertHTML của trình duyệt làm mất màu gốc)
   const sel = getSelection(); let rg = sel.rangeCount ? sel.getRangeAt(0) : null;
@@ -193,6 +228,7 @@ async function pasteRich(e, ed) {
   rg.insertNode(frag);
   if (last) { rg.setStartAfter(last); rg.collapse(true); sel.removeAllRanges(); sel.addRange(rg); }
   const pending = [...ed.querySelectorAll('img[data-src]')];
+  updateCalc(ed);
   if (!pending.length) return saveNoteBody(noteId, ed);
   toast(`Đang lưu ${pending.length} hình…`);
   let fail = 0, fileIdx = 0;
@@ -258,6 +294,7 @@ function render(force) {
   if (lastTheme !== S.theme) { lastTheme = S.theme; if (P.isDesktop) window.desktop.setTheme?.(S.theme); P.setSystemBars(S.theme); }
   hydrateImgs();
   layoutWall();
+  if (S.tab === 2) updateCalc(app.querySelector('.editor[data-edit="note-body"]'));
   const pwIn = app.querySelector('.pw input');
   if (pwIn && !S.dlg && !app.querySelector('.pw input:focus')) pwIn.focus();
   for (const [cls, top, left] of scrolls) { const el = app.querySelector('.' + cls); if (el) { el.scrollTop = top; el.scrollLeft = left; } }
@@ -380,34 +417,65 @@ function tab2() {
   if (S.t2sel && !DB.get('notes', S.t2sel)) S.t2sel = null;
   if (!S.t2sel && list.length && !S.compact) S.t2sel = list[0].id;
   const manual = S.t2sort === 'manual';
-  const noteLi = a => `<div class="li" data-act="note-pick" data-id="${a.id}" aria-current="${!S.compact && a.id === S.t2sel}">
+  const bal = a => { if (!a.calc) return ''; const c = noteInfo(a).calc; return c.n ? ` · <b class="bal ${c.total < 0 ? 'neg' : 'pos'}">Còn ${fmtNum(c.total)}</b>` : ''; };
+  const noteLi = (a, kids) => {
+    const closed = !!S.nclosed[a.id];
+    return `<div class="li${kids ? '' : ' kid'}" data-act="note-pick" data-id="${a.id}" aria-current="${!S.compact && a.id === S.t2sel}">
+      ${kids && kids.length ? `<button class="tchev" data-act="nkid-tog" data-id="${a.id}" aria-expanded="${!closed}" aria-label="Thu gọn / mở ghi chú con">${I.chev}</button>` : ''}
       <span class="dot" style="background:${hue(a.name)}33;color:${hue(a.name)}">${esc((a.name || '?')[0].toUpperCase())}</span>
-      <span class="nm"><b>${esc(a.name)}</b><small>Sửa ${fmtDate(a.editedAt)}</small></span></div>`;
+      <span class="nm"><b>${esc(a.name)}</b><small>Sửa ${fmtDate(a.editedAt)}<span class="balw">${bal(a)}</span></small></span>${kids && kids.length ? `<span class="kids">${kids.length}</span>` : ''}</div>`;
+  };
+  const noteTree = a => {
+    const kids = kidsOf(a.id);
+    return `<div class="nwrap" data-id="${a.id}">${noteLi(a, kids)}${kids.length && !S.nclosed[a.id] ? `<div class="kidbox" data-p="${a.id}">${kids.map(k => noteLi(k)).join('')}</div>` : ''}</div>`;
+  };
   const grp = g => {
-    const ns = notesOf(g.id), closed = !!S.gclosed[g.id] && S.t2new !== g.id;
+    const ns = notesOf(g.id), tops = topsOf(g.id), closed = !!S.gclosed[g.id] && S.t2new !== g.id;
     return `<section class="ngrp ${closed ? 'closed' : ''}" data-g="${g.id}">
       <div class="gh"><span class="grip" title="Giữ rồi kéo để đổi vị trí nhóm">${I.grip}</span><button class="chev" data-act="g2-tog" data-g="${g.id}" aria-expanded="${!closed}" aria-label="Thu gọn / mở nhóm">${I.chev}</button>
         <span class="gname" data-g="${g.id}" ${S.g2ren === g.id ? 'contenteditable="plaintext-only"' : ''} title="Bấm đúp để đổi tên">${esc(g.name)}</span><span class="cnt">${ns.length}</span>
         <button class="gbtn" data-act="note-new" data-g="${g.id}" title="Thêm ghi chú vào nhóm" aria-label="Thêm ghi chú vào nhóm">${I.plus14}</button><button class="gbtn" data-act="g2-menu" data-g="${g.id}" title="Đổi tên / xóa nhóm" aria-label="Tùy chọn nhóm">${I.dots}</button></div>
       <div class="gl">${S.t2new === g.id ? `<div class="newname"><input id="newnote" placeholder="Tên ghi chú" enterkeyhint="done"><button class="btn pri" data-act="note-add">Thêm</button></div>` : ''}
-        ${ns.length ? ns.map(noteLi).join('') : S.t2new === g.id ? '' : '<div class="empty-g">Nhóm trống · bấm + để thêm</div>'}</div></section>`;
+        ${tops.length ? tops.map(noteTree).join('') : S.t2new === g.id ? '' : '<div class="empty-g">Nhóm trống · bấm + để thêm</div>'}</div></section>`;
   };
   const lp = `<div class="lpane"><div class="tools2"><button class="addg" data-act="g2-new">${I.plus14}Nhóm mới</button>
       <div class="sortseg"><button data-act="sort" data-v="manual" aria-pressed="${manual}">Tự xếp</button><button data-act="sort" data-v="date" aria-pressed="${!manual}">Mới sửa</button></div></div>
     <div class="list tree">${gs.length ? gs.map(grp).join('') : `<div class="empty" style="padding:24px 8px">Bấm "Nhóm mới" để tạo nhóm đầu tiên, ví dụ "Phần mềm".</div>`}</div></div>`;
   const cur = S.t2sel && DB.get('notes', S.t2sel);
-  const cg = cur && DB.get('ngroups', cur.groupId);
+  const cpar = cur && parentOf(cur), cg = cur && DB.get('ngroups', groupOfNote(cur));
+  const ckids = cur && !cpar ? kidsOf(cur.id) : [];
+  const kcard = k => { const inf = noteInfo(k); return `<button class="kcard" data-act="note-pick" data-id="${k.id}"><span class="kic" style="background:${hue(k.name)}33;color:${hue(k.name)}">${esc((k.name || '?')[0].toUpperCase())}</span><b>${esc(k.name)}</b><small>${esc(inf.first || 'Chưa có nội dung')}</small><em>Sửa ${fmtDate(k.editedAt)}</em></button>`; };
   const dp = cur ? `<div class="dpane"><div class="dhead">${S.compact ? `<button class="back" data-act="back2" aria-label="Quay lại">${I.back}</button>` : ''}
-      <div style="flex:1;min-width:0"><div class="crumb">${esc(cg ? cg.name : '')}</div><h2 contenteditable="plaintext-only" data-edit="note-name">${esc(cur.name)}</h2></div><button class="more" data-act="note-menu" aria-label="Tùy chọn" title="Chuyển nhóm / xóa">${I.dots}</button></div>
+      <div style="flex:1;min-width:0"><div class="crumb">${esc(cg ? cg.name : '')}${cpar ? ` <span class="csep">›</span> <button class="crumbp" data-act="note-pick" data-id="${cpar.id}" title="Mở ghi chú cha">${esc(cpar.name)}</button>` : ''}</div><h2 contenteditable="plaintext-only" data-edit="note-name">${esc(cur.name)}</h2></div>
+      ${cpar ? '' : `<button class="more" data-act="nkid-new" aria-label="Thêm ghi chú con" title="Thêm ghi chú con">${I.subPlus}</button>`}<button class="more" data-act="note-menu" aria-label="Tùy chọn" title="Chuyển nhóm / ghi chú con / xóa">${I.dots}</button></div>
       <div class="meta">Sửa lần cuối ${fmtDate(cur.editedAt)} · tự lưu</div>
-      ${noteToolbar()}
-      <div class="editor" contenteditable="true" spellcheck="false" data-edit="note-body">${paint(clean(cur.body))}</div></div>`
+      ${ckids.length ? `<div class="kids-strip"><div class="ks-h">${I.sub}<b>Ghi chú con</b><span>${ckids.length}</span></div><div class="ks-row chips">${ckids.map(kcard).join('')}<button class="kcard add" data-act="nkid-new"><span>+</span><b>Ghi chú con</b><small>Idea · Decisions · Todo…</small></button></div></div>` : ''}
+      ${cur.calc ? calcSumHtml(noteInfo(cur).calc) : ''}
+      ${noteToolbar(cur)}
+      <div class="editor" contenteditable="true" spellcheck="false" data-edit="note-body">${paint(cur.calc ? wrapLoose(clean(cur.body)) : clean(cur.body))}</div></div>`
     : `<div class="dpane"><div class="empty"><b>Chọn một ghi chú</b>Hoặc bấm + trên dòng tên nhóm để thêm mới.</div></div>`;
   if (S.compact) return `<div class="ld">${S.t2open && cur ? dp : lp}</div>`;
   return `<div class="ld">${lp}${dp}</div>`;
 }
 // thanh định dạng ghi chú (m-skill: nút icon có tooltip + phím tắt). Không dùng data-act để bấm không làm vẽ lại.
-function noteToolbar() {
+// dòng chữ nằm trơ ngoài khối (vd dòng đầu tiên) → bọc vào <div> để hiện được số dư cuối dòng
+function wrapLoose(html) {
+  const d = document.createElement('div'); d.innerHTML = html; let cur = null;
+  for (const c of [...d.childNodes]) {
+    if (c.nodeType === 1 && /^(DIV|P|UL|OL|TABLE|H\d|HR|BLOCKQUOTE)$/.test(c.tagName)) { cur = null; continue; }
+    if (c.nodeName === 'BR') { if (cur) { c.remove(); cur = null; } else { const e = document.createElement('div'); e.append(document.createElement('br')); c.replaceWith(e); } continue; }
+    if (!cur && c.nodeType === 3 && !c.textContent.trim()) continue;
+    if (!cur) { cur = document.createElement('div'); c.before(cur); }
+    cur.append(c);
+  }
+  return d.innerHTML;
+}
+function calcSumHtml(c) {
+  if (!c.n) return `<div class="calcsum"><div class="big"><small>Còn lại</small><b>0</b></div><div class="parts"><span>Gõ mỗi dòng 1 số ở cuối, vd <b>4-12-2026: -0.5</b> · dòng đầu là số đang có</span></div></div>`;
+  return `<div class="calcsum"><div class="big"><small>Còn lại</small><b class="${c.total < 0 ? 'neg' : 'pos'}">${fmtNum(c.total)}</b></div>
+    <div class="parts"><span>Bắt đầu <b>${fmtNum(c.start)}</b></span>${c.plus ? `<span>Được cộng <b class="pos">${fmtSigned(c.plus)}</b></span>` : ''}${c.minus ? `<span>Đã nghỉ <b class="neg">${fmtNum(c.minus)}</b></span>` : ''}<span>${c.n} dòng</span></div></div>`;
+}
+function noteToolbar(cur) {
   return `<div class="ntb" role="toolbar" aria-label="Định dạng chữ">
     <button type="button" data-fmt="bold" title="In đậm (Ctrl+B)" aria-label="In đậm"><b>B</b></button>
     <button type="button" data-fmt="italic" title="In nghiêng (Ctrl+I)" aria-label="In nghiêng"><i style="font-family:serif;font-size:16px">I</i></button>
@@ -417,7 +485,18 @@ function noteToolbar() {
     <button type="button" data-fmt="color" title="Màu chữ" aria-label="Màu chữ" aria-expanded="false"><span class="cdot"></span>${I.caret}</button>
     <button type="button" data-fmt="auto" title="Tự định dạng: đưa cỡ chữ, màu, font về bộ mẫu của app (giữ đậm / nghiêng / gạch dưới)" aria-label="Tự định dạng">${I.wand}</button>
     <span class="sep"></span>
+    <span class="sep"></span>
+    <button type="button" data-fmt="head" title="Tiêu đề" aria-label="Tiêu đề" aria-expanded="false"><b style="font-size:15px">H</b>${I.caret}</button>
+    <button type="button" data-fmt="ul" title="Danh sách chấm (gõ - rồi cách)" aria-label="Danh sách chấm">${I.ul}</button>
+    <button type="button" data-fmt="ol" title="Danh sách số (gõ 1. rồi cách)" aria-label="Danh sách số">${I.ol}</button>
+    <button type="button" data-fmt="todo" title="Ô tick (gõ [] rồi cách)" aria-label="Ô tick">${I.todo}</button>
+    <button type="button" data-fmt="code" title="Chữ nền xám cho tên file, phím… (gõ giữa 2 dấu \`)" aria-label="Chữ nền xám"><span class="chipi">abc</span></button>
+    <button type="button" data-fmt="table" title="Chèn bảng" aria-label="Chèn bảng">${I.table}</button>
+    <button type="button" data-fmt="hr" title="Đường kẻ ngang" aria-label="Đường kẻ ngang">${I.hr}</button>
+    <span class="sep"></span>
     <button type="button" data-fmt="img" title="Dán hình đang copy (Ctrl+V)" aria-label="Dán hình">${I.img}</button>
+    <span class="sep"></span>
+    <button type="button" data-fmt="calc" class="calcb" aria-pressed="${!!cur?.calc}" title="Tính số: cộng dồn số +/- ở cuối mỗi dòng (vd ngày phép)" aria-label="Tính số">${I.sigma}<span>Tính số</span></button>
   </div><div class="ntb-sub" hidden></div>`;
 }
 const SIZES = [['Nhỏ', 12], ['Thường', 14], ['Lớn', 19], ['Rất lớn', 25]];
@@ -793,11 +872,35 @@ app.addEventListener('click', async e => {
     case 'note-add': addNote(); return;
     case 'note-pick': S.t2sel = d.id; S.t2open = true; break;
     case 'back2': S.t2open = false; break;
+    case 'nkid-tog': S.nclosed[d.id] = !S.nclosed[d.id]; setPref('nclosed', S.nclosed); flip('.nwrap', x => x.dataset.id, () => render(true), 220); return;
+    case 'nkid-new': {
+      const par = DB.get('notes', S.t2sel); if (!par || parentOf(par)) return;
+      const have = new Set(kidsOf(par.id).map(k => k.name.toLowerCase()));
+      const quick = KID_NAMES.filter(x => !have.has(x.toLowerCase()));
+      popover(el, `<div class="pop-t">Thêm ghi chú con cho "${esc(par.name)}"</div>${quick.map(x => `<button class="mi" data-k="${esc(x)}">${I.plus14}${esc(x)}</button>`).join('')}<button class="mi" data-other="1">${I.pen}Tên khác…</button>`, o => {
+        if (o.k) return addKid(par.id, o.k);
+        if (o.other) promptDlg('Ghi chú con mới', '', 'Ví dụ: Ref UI', v => { S.dlg = null; if (v && v.trim()) addKid(par.id, v.trim()); else render(true); });
+      });
+      return;
+    }
     case 'note-menu': {
-      const n = DB.get('notes', S.t2sel), others = ngroups().filter(g => g.id !== n.groupId);
-      popover(el, `${others.length ? `<button class="mi" data-mv="1">${I.move}Chuyển sang nhóm…</button>` : ''}<button class="mi danger" data-del="1">${I.trash}Xóa "${esc(n.name)}"</button>`, o => o.mv
-        ? setTimeout(() => popover(el, `<div class="pop-t">Chuyển "${esc(n.name)}" sang</div>${others.map(g => `<button class="mi" data-g="${g.id}">${esc(g.name)}</button>`).join('')}`, o2 => o2.g && moveNote(n.id, o2.g)))
-        : confirmDlg('Xóa ghi chú?', `Ghi chú "${n.name}" sẽ bị xóa trên mọi máy.`, 'Xóa', () => { (n.body || '').replace(/data-img="([^"]+)"/g, (_, id) => IMG.remove(id)); DB.remove('notes', n.id); S.t2sel = null; S.t2open = false; render(true); }));
+      const n = DB.get('notes', S.t2sel), par = parentOf(n), kids = par ? [] : kidsOf(n.id);
+      const others = ngroups().filter(g => g.id !== groupOfNote(n));
+      // ghi chú có thể làm cha: ghi chú thường, không phải chính nó
+      const cand = !kids.length ? notes().filter(x => x.id !== n.id && !parentOf(x) && x.id !== n.parentId) : [];
+      popover(el, `${!par && others.length ? `<button class="mi" data-mv="1">${I.move}Chuyển sang nhóm…</button>` : ''}
+        ${par ? `<button class="mi" data-out="1">${I.move}Tách khỏi "${esc(par.name)}"</button>` : ''}
+        ${cand.length ? `<button class="mi" data-into="1">${I.sub}Làm ghi chú con của…</button>` : ''}
+        <button class="mi danger" data-del="1">${I.trash}Xóa "${esc(n.name)}"</button>`, o => {
+        if (o.mv) return setTimeout(() => popover(el, `<div class="pop-t">Chuyển "${esc(n.name)}" sang</div>${others.map(g => `<button class="mi" data-g="${g.id}">${esc(g.name)}</button>`).join('')}`, o2 => o2.g && moveNote(n.id, o2.g)));
+        if (o.out) return setParent(n.id, null);
+        if (o.into) return setTimeout(() => popover(el, `<div class="pop-t">Đưa "${esc(n.name)}" vào ghi chú</div><div class="pop-scroll">${cand.map(x => `<button class="mi" data-p="${x.id}">${esc(x.name)}<small style="margin-left:auto;color:var(--mu)">${esc((DB.get('ngroups', x.groupId) || {}).name || '')}</small></button>`).join('')}</div>`, o2 => o2.p && setParent(n.id, o2.p)));
+        confirmDlg('Xóa ghi chú?', `Ghi chú "${n.name}" sẽ bị xóa trên mọi máy.${kids.length ? ` ${kids.length} ghi chú con bên trong được giữ lại, đưa ra ngoài nhóm.` : ''}`, 'Xóa', () => {
+          (n.body || '').replace(/data-img="([^"]+)"/g, (_, id) => IMG.remove(id));
+          quiet = true; kids.forEach(k => DB.put('notes', { ...k, parentId: null, groupId: n.groupId })); quiet = false;
+          DB.remove('notes', n.id); S.t2sel = par ? par.id : null; S.t2open = !!par; render(true);
+        });
+      });
       return;
     }
     // tab 3
@@ -873,11 +976,36 @@ app.addEventListener('click', async e => {
   render(true);
 });
 
+const KID_NAMES = ['Idea', 'Decisions', 'Core code', 'Bugs', 'Todo'];
+function addKid(pid, name) {
+  const par = DB.get('notes', pid); if (!par) return;
+  const order = Math.max(-1, ...kidsOf(pid).map(k => k.order ?? 0)) + 1;
+  const n = DB.put('notes', { id: DB.uid(), name, body: '', order, groupId: par.groupId, parentId: pid, editedAt: Date.now() });
+  S.nclosed[pid] = false; setPref('nclosed', S.nclosed);
+  S.t2sel = n.id; S.t2open = true; S.dlg = null; render(true);
+  setTimeout(() => curEd()?.focus(), 60);
+  toast(`Đã thêm ghi chú con "${name}"`);
+}
+// đưa ghi chú vào làm con của ghi chú khác (pid) hoặc tách ra ngoài (pid = null)
+function setParent(id, pid) {
+  const n = DB.get('notes', id); if (!n) return;
+  if (pid) {
+    const p = DB.get('notes', pid); if (!p || parentOf(p) || kidsOf(id).length) return toast('Chỉ làm được 1 tầng ghi chú con');
+    DB.put('notes', { ...n, parentId: pid, groupId: p.groupId, order: Math.max(-1, ...kidsOf(pid).map(k => k.order ?? 0)) + 1 });
+    S.nclosed[pid] = false; setPref('nclosed', S.nclosed);
+    toast(`Đã đưa "${n.name}" vào "${p.name}"`);
+  } else {
+    const p = parentOf(n);
+    DB.put('notes', { ...n, parentId: null, groupId: p ? p.groupId : n.groupId, order: (p?.order ?? 0) + .5 });
+    toast(`Đã tách "${n.name}" ra ngoài`);
+  }
+  parts['p-main'] = null; render(true);
+}
 function addNote() {
   const i = document.getElementById('newnote'), name = (i && i.value.trim()) || '', gid = S.t2new;
   S.t2new = false;
   if (name && gid) {
-    const order = Math.min(0, ...notesOf(gid).map(n => n.order ?? 0)) - 1;
+    const order = Math.min(0, ...topsOf(gid).map(n => n.order ?? 0)) - 1;
     const n = DB.put('notes', { id: DB.uid(), name, body: '', order, groupId: gid, editedAt: Date.now() });
     S.gclosed[gid] = false; setPref('gclosed', S.gclosed);
     S.t2sel = n.id; S.t2open = true;
@@ -926,7 +1054,7 @@ app.addEventListener('input', e => {
   if (kind === 'stk-title') debounce('st' + t.dataset.s, () => stkUpdate(t.dataset.s, s => { s.title = t.textContent.trim(); }));
   if (kind === 'it') { const r = t.closest('.it'); debounce('it' + r.dataset.i, () => stkUpdate(r.dataset.s, s => { const it = s.items.find(x => x.id === r.dataset.i); if (it) it.text = t.textContent; })); }
   if (kind === 'note-name') { const id = S.t2sel; debounce('nn' + id, () => { const n = DB.get('notes', id); n && DB.put('notes', { ...n, name: t.textContent.trim() || 'Không tên', editedAt: Date.now() }); }); }
-  if (kind === 'note-body') { const id = S.t2sel; debounce('nb' + id, () => saveNoteBody(id, t), 700); }
+  if (kind === 'note-body') { const id = S.t2sel; mdShortcut(e, t); debounce('nb' + id, () => saveNoteBody(id, t), 700); if (DB.get('notes', id)?.calc) { cancelAnimationFrame(calcRaf); calcRaf = requestAnimationFrame(() => updateCalc(t)); } }
 });
 app.addEventListener('keydown', e => {
   const t = e.target;
@@ -999,7 +1127,9 @@ function toggleSub(kind) {
   tb.querySelectorAll('[aria-expanded]').forEach(b => b.setAttribute('aria-expanded', open && b.dataset.fmt === kind));
   sub.hidden = !open; sub.dataset.k = open ? kind : '';
   if (!open) return;
-  sub.innerHTML = kind === 'size'
+  sub.innerHTML = kind === 'head'
+    ? [['Tiêu đề 1', 'h1', 21], ['Tiêu đề 2', 'h2', 18], ['Tiêu đề 3', 'h3', 15.5], ['Chữ thường', 'div', 14]].map(([n, t, px]) => `<button type="button" class="szb" data-block="${t}" style="font-size:${px}px;font-weight:${t === 'div' ? 600 : 800}">${n}</button>`).join('')
+    : kind === 'size'
     ? SIZES.map(([n, px]) => `<button type="button" class="szb" data-size="${px}" title="${n}" style="font-size:${Math.min(px, 21)}px">${n}</button>`).join('')
     : `<button type="button" class="swc def" data-color="" title="Màu mặc định" aria-label="Màu mặc định"></button>` + COLORS.map(c => `<button type="button" class="swc" data-color="${c}" style="background:${themed(c)}" title="${c}" aria-label="Màu ${c}"></button>`).join('');
 }
@@ -1038,6 +1168,127 @@ app.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && autoUndo.id === S.t2sel) { e.preventDefault(); ed.innerHTML = autoUndo.html; autoUndo = null; hydrateImgs(); edChanged(ed); toast('Đã hoàn tác tự định dạng'); return; }
   if (!e.ctrlKey && !e.metaKey && e.key.length === 1) autoUndo = null; // gõ chữ mới thì thôi giữ bản cũ
 });
+
+// ---------- Tab Xanh dương: tiêu đề, ô tick, chữ nền xám, bảng, tính số ----------
+const BLK_SEL = 'div,p,li,h1,h2,h3,h4,blockquote';
+// khối (dòng) đang chứa con trỏ, không tính chính khung soạn thảo
+function caretBlock(ed, node) {
+  const sel = getSelection(); node = node || (sel.rangeCount ? sel.anchorNode : null); if (!node) return null;
+  const el = node.nodeType === 3 ? node.parentElement : node;
+  const b = el?.closest(BLK_SEL + ',td,th');
+  return b && b !== ed && ed.contains(b) ? b : null;
+}
+function blocksIn(ed, rg) {
+  const a = caretBlock(ed, rg.startContainer), z = caretBlock(ed, rg.endContainer);
+  if (a && a === z) return /^T[DH]$/.test(a.tagName) ? [] : [a];
+  return [...ed.querySelectorAll(BLK_SEL)].filter(b => rg.intersectsNode(b) && !b.querySelector(BLK_SEL));
+}
+function toggleTodo(ed) {
+  restoreSel(ed);
+  const sel = getSelection(); if (!sel.rangeCount) return;
+  let bs = blocksIn(ed, sel.getRangeAt(0));
+  if (!bs.length) { document.execCommand('formatBlock', false, 'div'); bs = blocksIn(ed, getSelection().getRangeAt(0)); }
+  if (!bs.length) return;
+  const on = bs.every(b => b.hasAttribute('data-todo'));
+  bs.forEach(b => on ? b.removeAttribute('data-todo') : !b.hasAttribute('data-todo') && b.setAttribute('data-todo', 0));
+  edChanged(ed);
+}
+// bấm đúng vào ô vuông ở đầu dòng ô tick
+function todoBoxHit(e, ed) {
+  const t = ed && e.target.closest?.('[data-todo]');
+  if (!t || !ed.contains(t)) return null;
+  const r = t.getBoundingClientRect();
+  return e.clientX - r.left < 26 && e.clientY - r.top < 30 ? t : null;
+}
+function toggleCode(ed) {
+  restoreSel(ed);
+  const sel = getSelection(); if (!sel.rangeCount) return;
+  const n = sel.getRangeAt(0).startContainer, inCode = (n.nodeType === 3 ? n.parentElement : n)?.closest('code');
+  if (inCode && ed.contains(inCode)) { inCode.replaceWith(...inCode.childNodes); return edChanged(ed); }
+  if (sel.isCollapsed) return toast('Bôi đen chữ trước rồi bấm chữ nền xám');
+  document.execCommand('styleWithCSS', false, false);
+  document.execCommand('fontName', false, 'tn-code');
+  ed.querySelectorAll('font[face="tn-code"]').forEach(f => { const c = document.createElement('code'); c.append(...f.childNodes); f.replaceWith(c); });
+  edChanged(ed);
+}
+function insertTable(ed) {
+  restoreSel(ed);
+  const row = t => `<tr>${`<${t}><br></${t}>`.repeat(3)}</tr>`;
+  document.execCommand('insertHTML', false, `<table><tbody>${row('th')}${row('td')}${row('td')}</tbody></table><div><br></div>`);
+  edChanged(ed); toast('Bấm Tab để sang ô kế, ở ô cuối thì thêm hàng mới');
+}
+function toggleCalc() {
+  flushSaves();
+  const n = DB.get('notes', S.t2sel); if (!n) return;
+  DB.put('notes', { ...n, calc: !n.calc });
+  render(true);
+  toast(n.calc ? 'Đã tắt Tính số' : 'Đã bật Tính số: cộng dồn số +/- ở cuối mỗi dòng');
+}
+let calcRaf = 0;
+function updateCalc(ed) {
+  if (!ed) return;
+  ed.querySelectorAll('[data-run]').forEach(x => { x.removeAttribute('data-run'); x.classList.remove('cl', 'negrun'); if (!x.classList.length) x.removeAttribute('class'); });
+  const n = DB.get('notes', S.t2sel); if (!n || !n.calc) return;
+  const c = calcOf(ed);
+  for (const r of c.rows) if (r.el) { r.el.dataset.run = '= ' + fmtNum(r.run); r.el.classList.add('cl'); if (r.run < 0) r.el.classList.add('negrun'); }
+  const box = ed.closest('.dpane')?.querySelector('.calcsum');
+  if (box) { const d = document.createElement('div'); d.innerHTML = calcSumHtml(c); const h = d.firstElementChild.innerHTML; if (box._h !== h) { box._h = h; box.innerHTML = h; } }
+  const bw = app.querySelector(`.li[data-id="${n.id}"] .balw`);
+  if (bw) bw.innerHTML = c.n ? ` · <b class="bal ${c.total < 0 ? 'neg' : 'pos'}">Còn ${fmtNum(c.total)}</b>` : '';
+}
+// gõ tắt kiểu Markdown ở đầu dòng: "# " tiêu đề, "- " chấm, "1. " số, "[] " ô tick; `chữ` → chữ nền xám
+function mdShortcut(e, ed) {
+  if (e.inputType !== 'insertText' || (e.data !== ' ' && e.data !== '`')) return;
+  const sel = getSelection(); if (!sel.rangeCount || !sel.isCollapsed) return;
+  const rg = sel.getRangeAt(0), tn = rg.startContainer;
+  if (e.data === '`') {
+    if (tn.nodeType !== 3 || tn.parentElement.closest('code')) return;
+    const m = /`([^`\n]+)`$/.exec(tn.data.slice(0, rg.startOffset)); if (!m) return;
+    const r = document.createRange(); r.setStart(tn, rg.startOffset - m[0].length); r.setEnd(tn, rg.startOffset); r.deleteContents();
+    const c = document.createElement('code'); c.textContent = m[1]; const z = document.createTextNode('​');
+    r.insertNode(z); r.insertNode(c);
+    r.setStartAfter(z); r.collapse(true); sel.removeAllRanges(); sel.addRange(r);
+    return;
+  }
+  const b = caretBlock(ed); if (b && /^(T[DH]|H\d)$/.test(b.tagName)) return;
+  const head = document.createRange();
+  if (b) head.setStart(b, 0);
+  else { if (tn.nodeType !== 3 || tn.parentNode !== ed || (tn.previousSibling && tn.previousSibling.nodeName !== 'BR' && !/^(DIV|P|UL|OL|TABLE|H\d|HR)$/.test(tn.previousSibling.nodeName))) return; head.setStart(tn, 0); }
+  head.setEnd(rg.startContainer, rg.startOffset);
+  const pre = head.toString().replace(/ /g, ' ');
+  const act = { '# ': 'h1', '## ': 'h2', '### ': 'h3', '- ': 'ul', '* ': 'ul', '1. ': 'ol', '[] ': 't0', '[ ] ': 't0', '[x] ': 't1', '> ': 'quote' }[pre];
+  if (!act || (b && b.tagName === 'LI' && (act === 'ul' || act === 'ol'))) return;
+  sel.removeAllRanges(); sel.addRange(head); document.execCommand('delete');
+  if (/^h\d$/.test(act)) document.execCommand('formatBlock', false, act);
+  else if (act === 'quote') document.execCommand('formatBlock', false, 'blockquote');
+  else if (act === 'ul' || act === 'ol') document.execCommand(act === 'ul' ? 'insertUnorderedList' : 'insertOrderedList');
+  else { let bb = caretBlock(ed); if (!bb) { document.execCommand('formatBlock', false, 'div'); bb = caretBlock(ed); } bb?.setAttribute('data-todo', act === 't1' ? 1 : 0); }
+  syncTb();
+}
+app.addEventListener('keydown', e => {
+  const ed = e.target.closest?.('.editor[data-edit="note-body"]'); if (!ed || e.isComposing) return;
+  const b = caretBlock(ed), sel = getSelection();
+  // Enter ở dòng ô tick trống → thoát ô tick; dòng mới sau ô tick luôn là ô chưa tick
+  if (e.key === 'Enter' && !e.shiftKey && b?.hasAttribute('data-todo')) {
+    if (!b.textContent.replace(/​/g, '').trim()) { e.preventDefault(); b.removeAttribute('data-todo'); return edChanged(ed); }
+    setTimeout(() => { const nb = caretBlock(ed); if (nb && nb !== b && nb.hasAttribute('data-todo')) { nb.setAttribute('data-todo', 0); edChanged(ed); } });
+    return;
+  }
+  // Backspace ở đầu dòng ô tick → bỏ ô tick (giữ chữ)
+  if (e.key === 'Backspace' && b?.hasAttribute('data-todo') && sel.isCollapsed) {
+    const r = document.createRange(); r.setStart(b, 0); r.setEnd(sel.anchorNode, sel.anchorOffset);
+    if (!r.toString().replace(/​/g, '')) { e.preventDefault(); b.removeAttribute('data-todo'); return edChanged(ed); }
+  }
+  // Tab trong bảng: sang ô kế; ở ô cuối thì thêm hàng
+  const cell = sel.anchorNode && (sel.anchorNode.nodeType === 3 ? sel.anchorNode.parentElement : sel.anchorNode).closest?.('td,th');
+  if (e.key === 'Tab' && cell && ed.contains(cell)) {
+    e.preventDefault();
+    const cells = [...cell.closest('table').querySelectorAll('td,th')]; let i = cells.indexOf(cell) + (e.shiftKey ? -1 : 1);
+    if (i >= cells.length) { const tr = cell.closest('tr'), nr = document.createElement('tr'); nr.innerHTML = '<td><br></td>'.repeat(tr.children.length); tr.after(nr); i = cells.length; edChanged(ed); }
+    const to = [...cell.closest('table').querySelectorAll('td,th')][Math.max(0, i)];
+    if (to) { const r = document.createRange(); r.selectNodeContents(to); r.collapse(false); sel.removeAllRanges(); sel.addRange(r); }
+  }
+});
 // nút "Dán hình": đọc hình đang copy (PC đọc qua Electron, điện thoại qua clipboard của trình duyệt)
 async function pasteImgBtn(ed) {
   let data = null;
@@ -1056,12 +1307,20 @@ async function pasteImgBtn(ed) {
   edChanged(ed); toast('Đã dán hình · bấm vào hình để chỉnh cỡ');
 }
 // giữ focus + chỗ bôi đen khi bấm thanh công cụ / khung chỉnh hình
-app.addEventListener('mousedown', e => { if (e.target.closest('.ntb,.ntb-sub,.imgbox')) e.preventDefault(); });
+app.addEventListener('mousedown', e => { if (e.target.closest('.ntb,.ntb-sub,.imgbox') || todoBoxHit(e, curEd())) e.preventDefault(); });
 app.addEventListener('click', e => {
   const ed = curEd(); if (!ed) return;
-  const b = e.target.closest('[data-fmt],[data-size],[data-color],[data-iw],[data-idel]');
+  const b = e.target.closest('[data-fmt],[data-size],[data-color],[data-iw],[data-idel],[data-block]');
   if (b) {
-    if (b.dataset.fmt === 'size' || b.dataset.fmt === 'color') return toggleSub(b.dataset.fmt);
+    const f = b.dataset.fmt;
+    if (f === 'size' || f === 'color' || f === 'head') return toggleSub(f);
+    if (b.dataset.block) { restoreSel(ed); document.execCommand('formatBlock', false, b.dataset.block); toggleSub('head'); return edChanged(ed); }
+    if (f === 'ul' || f === 'ol') { restoreSel(ed); document.execCommand(f === 'ul' ? 'insertUnorderedList' : 'insertOrderedList'); return edChanged(ed); }
+    if (f === 'hr') { restoreSel(ed); document.execCommand('insertHorizontalRule'); return edChanged(ed); }
+    if (f === 'todo') return toggleTodo(ed);
+    if (f === 'code') return toggleCode(ed);
+    if (f === 'table') return insertTable(ed);
+    if (f === 'calc') return toggleCalc();
     if (b.dataset.fmt === 'img') return pasteImgBtn(ed);
     if (b.dataset.fmt === 'auto') return autoFormat(ed);
     if (b.dataset.fmt) { restoreSel(ed); document.execCommand('styleWithCSS', false, false); document.execCommand(b.dataset.fmt); return edChanged(ed); }
@@ -1070,6 +1329,8 @@ app.addEventListener('click', e => {
     if (b.dataset.iw && selImg) { setImgW(+b.dataset.iw); return edChanged(ed); }
     if (b.dataset.idel && selImg) { selImg.remove(); hideImgBox(); return edChanged(ed); }
   }
+  const td = todoBoxHit(e, ed);
+  if (td) { td.setAttribute('data-todo', td.getAttribute('data-todo') === '1' ? 0 : 1); return edChanged(ed); }
   const im = e.target.closest('.editor img[src]');
   if (im) showImgBox(im); else if (!e.target.closest('.imgbox')) hideImgBox();
 });
@@ -1133,7 +1394,9 @@ const SORTS = [
   { item: '.stk', box: '.wall', key: el => el.dataset.s, ok: () => S.tab === 1, save: ids => saveStickerOrder(ids) },
   { item: '.stkm', box: '.wall', key: el => el.dataset.s, ok: () => S.tab === 1 && !S.dlg, save: ids => saveStickerOrder(ids), free: true, menu: el => stkMenu(el, el.dataset.s) },
   { item: '.acc[data-id]', box: '.acc-wrap', key: el => el.dataset.id, ok: () => S.tab === 3 && !!MK && !S.editAcc && !S.q, save: ids => saveAccOrder(ids) },
-  { item: '.li[data-act="note-pick"]', box: '.tree', key: el => el.dataset.id, ok: () => S.tab === 2 && !S.g2ren, save: () => saveNoteTree(), list: true, vertical: true },
+  // ghi chú con chỉ đổi chỗ trong cùng ghi chú cha; ghi chú thường kéo theo cả ghi chú con của nó
+  { item: '.li.kid', box: '.kidbox', key: el => el.dataset.id, ok: () => S.tab === 2 && !S.g2ren, save: () => saveNoteTree(), list: true, vertical: true, notes: true },
+  { item: '.nwrap', box: '.tree', key: el => el.dataset.id, ok: () => S.tab === 2 && !S.g2ren, save: () => saveNoteTree(), list: true, vertical: true, notes: true },
   { item: '.ngrp', handle: '.gh', box: '.tree', key: el => el.dataset.g, ok: () => S.tab === 2 && !S.g2ren, save: ids => saveNGroupOrder(ids), list: true, vertical: true },
   { item: '.li[data-act="g"]', box: '.list', key: el => el.dataset.id, ok: () => S.tab === 3 && !!MK, save: ids => saveGroupOrder(ids), list: true }
 ];
@@ -1180,7 +1443,7 @@ window.addEventListener('pointermove', e => {
   const bx = vertical ? drag.box.getBoundingClientRect().left + drag.box.clientWidth / 2 : e.clientX;
   const under = document.elementFromPoint(bx, e.clientY);
   let over = under?.closest(drag.cfg.item);
-  if (over && drag.cfg.item === '.ngrp' && drag.el.contains(over)) over = null;
+  if (over && drag.el.contains(over)) over = null;
   if (over && over !== drag.el && over !== drag.last && drag.box.contains(over)) {
     drag.last = over;
     const sibs = [...drag.box.querySelectorAll(drag.cfg.item)];
@@ -1194,7 +1457,7 @@ window.addEventListener('pointermove', e => {
     }
   } else if (!over) drag.last = null;
   // ghi chú thả lên tên nhóm khác → vào cuối nhóm đó (kể cả nhóm đang thu gọn / trống)
-  if (drag.cfg.item.startsWith('.li[data-act="note-pick"]')) {
+  if (drag.cfg.notes) {
     const gh = under?.closest('.gh'), sec = gh?.parentNode;
     const tg = sec && !sec.contains(drag.el) ? sec : null;
     if (tg !== drag.grp) { drag.grp?.classList.remove('drop-target'); tg?.classList.add('drop-target'); drag.grp = tg; }
@@ -1257,7 +1520,10 @@ function saveNoteTree() {
   quiet = true;
   app.querySelectorAll('.tree .ngrp').forEach(sec => {
     const gid = sec.dataset.g;
-    sec.querySelectorAll('.li[data-act="note-pick"]').forEach((li, i) => { const n = DB.get('notes', li.dataset.id); if (n && (n.order !== i || n.groupId !== gid)) DB.put('notes', { ...n, order: i, groupId: gid }); });
+    sec.querySelectorAll(':scope > .gl > .nwrap').forEach((w, i) => {
+      const n = DB.get('notes', w.dataset.id); if (n && (n.order !== i || n.groupId !== gid)) DB.put('notes', { ...n, order: i, groupId: gid });
+      w.querySelectorAll('.kidbox > .li').forEach((li, j) => { const k = DB.get('notes', li.dataset.id); if (k && (k.order !== j || k.groupId !== gid)) DB.put('notes', { ...k, order: j, groupId: gid }); });
+    });
   });
   quiet = false;
 }
@@ -1266,7 +1532,8 @@ function saveNGroupOrder(ids) {
 }
 function moveNote(id, gid) {
   const n = DB.get('notes', id), g = DB.get('ngroups', gid); if (!n || !g) return render(true);
-  quiet = true; DB.put('notes', { ...n, groupId: gid, order: Math.max(-1, ...notesOf(gid).map(x => x.order ?? 0)) + 1 }); quiet = false;
+  quiet = true; DB.put('notes', { ...n, groupId: gid, parentId: null, order: Math.max(-1, ...topsOf(gid).map(x => x.order ?? 0)) + 1 });
+  if (!parentOf(n)) kidsOf(n.id).forEach(k => DB.put('notes', { ...k, groupId: gid })); quiet = false;
   S.gclosed[gid] = false; setPref('gclosed', S.gclosed);
   parts['p-main'] = null; render(true); toast(`Đã chuyển "${n.name}" sang ${g.name}`);
 }
