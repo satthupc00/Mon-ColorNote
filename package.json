@@ -1,7 +1,7 @@
 {
   "name": "mon-trinote",
-  "productName": "Mon TriNote",
-  "version": "0.10.0",
+  "productName": "M TriNote",
+  "version": "0.10.1",
   "description": "Đồng bộ PC và điện thoại",
   "author": "Mondiro",
   "private": true,
@@ -33,7 +33,7 @@
   },
   "build": {
     "appId": "com.mondiro.trinote",
-    "productName": "Mon TriNote",
+    "productName": "M TriNote",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -47,13 +47,14 @@
     "win": {
       "target": "nsis",
       "icon": "build/icon.ico",
-      "artifactName": "Mon-TriNote-Setup-${version}.${ext}"
+      "artifactName": "Mon-TriNote-Setup-${version}.${ext}",
+      "executableName": "Mon TriNote"
     },
     "nsis": {
       "oneClick": true,
       "perMachine": false,
       "deleteAppDataOnUninstall": false,
-      "shortcutName": "Mon TriNote"
+      "shortcutName": "M TriNote"
     },
     "publish": {
       "provider": "github",

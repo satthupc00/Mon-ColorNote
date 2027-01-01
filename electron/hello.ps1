@@ -1,5 +1,5 @@
 # Gọi Windows Hello. In ra: Verified / Canceled / ... hoặc UNAVAILABLE
-param([string]$Reason = "Mon TriNote")
+param([string]$Reason = "M TriNote")
 $ErrorActionPreference = 'Stop'
 try {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime

@@ -1,5 +1,7 @@
-// Mon TriNote — tiến trình chính của Electron (PC)
+// M TriNote — tiến trình chính của Electron (PC)
 const { app, BrowserWindow, ipcMain, safeStorage, shell, screen, clipboard } = require('electron');
+// Giữ thư mục dữ liệu từ trước khi đổi tên app, để không mất cài đặt và dữ liệu cũ (KEEP-OLD)
+app.setPath('userData', require('path').join(app.getPath('appData'), 'Mon TriNote')); // KEEP-OLD
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
@@ -27,7 +29,7 @@ function createWindow() {
   const st = loadWinState();
   win = new BrowserWindow({
     ...st, minWidth: 420, minHeight: 560,
-    title: 'Mon TriNote', backgroundColor: BAR[savedTheme()].color, autoHideMenuBar: true,
+    title: 'M TriNote', backgroundColor: BAR[savedTheme()].color, autoHideMenuBar: true,
     titleBarStyle: 'hidden', titleBarOverlay: { ...BAR[savedTheme()], height: 58 },
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, spellcheck: false }
@@ -48,7 +50,7 @@ function windowsHello(reason) {
   return new Promise(resolve => {
     if (process.platform !== 'win32') return resolve('UNAVAILABLE');
     const script = path.join(__dirname, 'hello.ps1').replace('app.asar', 'app.asar.unpacked');
-    execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, reason || 'Mon TriNote'],
+    execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, reason || 'M TriNote'],
       { windowsHide: true, timeout: 120000 }, (err, out) => {
         if (err) return resolve('ERROR');
         resolve(String(out).trim().split(/\r?\n/).pop());

@@ -34,7 +34,7 @@ export async function bioAvailable() {
 export async function bioVerify(reason = 'Mở khóa Tab Đỏ') {
   try {
     if (isDesktop) return await window.desktop.bioVerify(reason);
-    if (isAndroid) { await NativeBiometric.verifyIdentity({ reason, title: 'Mon TriNote', subtitle: reason, negativeButtonText: 'Dùng mã PIN' }); return true; }
+    if (isAndroid) { await NativeBiometric.verifyIdentity({ reason, title: 'M TriNote', subtitle: reason, negativeButtonText: 'Dùng mã PIN' }); return true; }
   } catch {}
   return false;
 }
@@ -89,7 +89,7 @@ export async function installUpdate() {
   if (isAndroid && apkUrl) {
     updCb({ ev: 'progress', percent: 0 });
     try { await ApkUpdater.downloadAndInstall({ url: apkUrl }); updCb({ ev: 'downloaded', android: true }); }
-    catch (e) { updCb({ ev: 'error', message: e.message === 'NEED_PERMISSION' ? 'Hãy cho phép "Cài ứng dụng không rõ nguồn" cho Mon TriNote rồi bấm Cập nhật lần nữa' : e.message }); }
+    catch (e) { updCb({ ev: 'error', message: e.message === 'NEED_PERMISSION' ? 'Hãy cho phép "Cài ứng dụng không rõ nguồn" cho M TriNote rồi bấm Cập nhật lần nữa' : e.message }); }
   }
 }
 export function restartToUpdate() { if (isDesktop) window.desktop.installUpdate(); }

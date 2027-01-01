@@ -1,4 +1,4 @@
-// Mon TriNote — giao diện chính (dùng chung cho PC và Android)
+// M TriNote — giao diện chính (dùng chung cho PC và Android)
 import '@fontsource/nunito/400.css';
 import '@fontsource/nunito/600.css';
 import '@fontsource/nunito/700.css';
@@ -355,7 +355,7 @@ function header() {
   if (phoneUI()) return `<header class="hdr thin">${right}</header>`;
   return `<header class="hdr">
     <div class="brand"><img src="${iconUrl}" alt="">
-      <div class="brand-name"><span><span class="m">Mon</span> <span class="a">TriNote</span></span>${S.upd.ev === 'latest' ? '<span class="latest">latest</span>' : ''}</div></div>
+      <div class="brand-name"><span><span class="m">M</span> <span class="a">TriNote</span></span>${S.upd.ev === 'latest' ? '<span class="latest">latest</span>' : ''}</div></div>
     <div class="tools">${right}</div>
   </header>`;
 }
@@ -513,7 +513,7 @@ const PW = () => textMode() ? 'mật khẩu' : 'mã PIN';
 const pwField = (id, ph, go) => `<div class="pw ${S.pinErr && go ? 'shake' : ''}"><input type="password" id="${id}" placeholder="${ph}" aria-label="${ph}" autocomplete="off" enterkeyhint="${go ? 'go' : 'next'}" spellcheck="false">
   <button type="button" class="ibtn eye" data-eye title="Hiện/ẩn mật khẩu" aria-label="Hiện/ẩn mật khẩu">${I.eye}</button>
   ${go ? `<button type="submit" class="ibtn go" title="${go} (Enter)" aria-label="${go}">${I.arrowR}</button>` : ''}</div>`;
-const lockHead = (title, sub) => `<img class="lock-logo" src="${iconUrl}" alt=""><div class="brand-name lock-name"><span class="m">Mon</span> <span class="a">TriNote</span></div>
+const lockHead = (title, sub) => `<img class="lock-logo" src="${iconUrl}" alt=""><div class="brand-name lock-name"><span class="m">M</span> <span class="a">TriNote</span></div>
   <h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}<div class="err">${esc(S.pinErr)}</div>`;
 function pwScreen(kind) {
   const meta = secMeta();
@@ -609,7 +609,7 @@ function dialog() {
   if (!S.dlg) return '';
   if (S.dlg.type === 'upd-ready') return `<div class="ov"><div class="dlg upd-dlg" role="dialog" aria-label="Bản cập nhật đã sẵn sàng">
     <div class="upd-ic">${I.refresh}</div><h2><span>Bản ${esc(S.updVersion || 'mới')} đã tải xong</span></h2>
-    <p>Bấm "Cài ngay" để Mon TriNote tự đóng, cài bản mới rồi mở lại. Ghi chú của bạn đã được lưu, không mất gì.</p>
+    <p>Bấm "Cài ngay" để M TriNote tự đóng, cài bản mới rồi mở lại. Ghi chú của bạn đã được lưu, không mất gì.</p>
     <div class="acts"><button class="btn" data-act="dlg-close">Để sau</button><button class="btn pri" data-act="upd-restart">Cài ngay</button></div></div></div>`;
   if (S.dlg.type === 'acc') return accDialog();
   if (S.dlg.type === 'stk') { const st = DB.get('stickers', S.dlg.id); return st ? `<div class="ov stkov" data-act="ov"><div class="dlg stkdlg" data-id="${st.id}" role="dialog" aria-label="${esc(st.title || 'Sticker')}">${stickerHtml(st, true)}</div></div>` : ''; }
@@ -642,7 +642,7 @@ function settings() {
       ${MK ? `<div class="row"><div class="t"><b>Khóa Tab Đỏ ngay</b><small>Phím tắt Ctrl+L</small></div><button class="btn ghost" data-act="lock-now">Khóa</button></div>` : ''}
       <div class="row"><div class="t"><b>Đổi ${PW()}</b><small>${MK ? 'Cần két đang mở' : 'Mở Tab Đỏ trước rồi đổi'}</small></div><button class="btn ghost" data-act="chpin" ${MK ? '' : 'disabled'}>Đổi</button></div></div>
     <div class="grp-t">Dữ liệu mẫu</div><div class="grp"><div class="row"><div class="t"><b>Thêm dữ liệu mẫu</b><small>Sticker, ghi chú phần mềm${MK ? ' và tài khoản giả ở Tab Đỏ' : '. Mở Tab Đỏ trước nếu muốn thêm cả tài khoản giả'}</small></div><button class="btn ghost" data-act="sample">Thêm</button></div></div>
-    <div class="grp-t">Phiên bản</div><div class="grp"><div class="row"><div class="t"><b>Mon TriNote ${esc(S.version)} · ${P.platformName}</b><small>${esc(updTxt)}</small></div>
+    <div class="grp-t">Phiên bản</div><div class="grp"><div class="row"><div class="t"><b>M TriNote ${esc(S.version)} · ${P.platformName}</b><small>${esc(updTxt)}</small></div>
       ${u.ev === 'available' ? `<button class="btn pri" data-act="upd-install">Cập nhật</button>` : `<button class="btn pri" data-act="upd-check" ${u.ev === 'checking' || u.ev === 'progress' ? 'disabled' : ''}>${u.ev === 'checking' ? '<span class="spin"></span>' : ''}Kiểm tra bản cập nhật</button>`}</div></div>
     <div class="credit" style="text-align:center;margin-top:6px">Created by Mondiro</div>
   </div></div>`;
@@ -1644,5 +1644,4 @@ P.onUpdate(u => {
   // (đã đăng nhập thì két chỉ có sau khi tài khoản nạp xong → tryAutoBio chạy lại ở onAuth / onChange)
   autoBioWant = true; tryAutoBio();
   DB.initSync().catch(() => {});
-  setTimeout(() => P.checkUpdate(), 3000);
 })();

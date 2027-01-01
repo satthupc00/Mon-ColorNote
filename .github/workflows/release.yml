@@ -89,7 +89,7 @@ jobs:
         with:
           tag_name: ${{ env.TAG }}
           target_commitish: ${{ github.sha }}
-          name: Mon TriNote ${{ env.TAG }}
+          name: M TriNote ${{ env.TAG }}
           body_path: release-notes/${{ env.TAG }}.md
           make_latest: true
           files: dist-all/*
